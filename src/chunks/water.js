@@ -101,7 +101,25 @@ export function createPuddle(scene, roads, ground, pavers, dampWood) {
   scene.getObjectByName('Kiyomizu').traverse(o => {
     if (floorParts.has(o.name)) subfloor.push(o);
   });
+  const basin = scene.getObjectByName('Kyoto-basin');
+  const eyePlane = new T.Plane(), clip = new T.Vector4(), corner = new T.Vector4();
   let height = 0;
+
+  // Oblique near plane in mirror view space. Reject everything below the
+  // local slope, including foundations that aren't in the stage exclusion list.
+  function clipBelowRoad() {
+    eyePlane.copy(plane).applyMatrix4(mirror.matrixWorldInverse);
+    const n = eyePlane.normal;
+    clip.set(n.x, n.y, n.z, eyePlane.constant - 0.012);
+    corner.set(Math.sign(n.x), Math.sign(n.y), 1, 1).applyMatrix4(mirror.projectionMatrixInverse);
+    clip.multiplyScalar(2 / Math.max(0.001, clip.dot(corner)));
+    const m = mirror.projectionMatrix.elements;
+    m[2] = clip.x;
+    m[6] = clip.y;
+    m[10] = clip.z + 1;
+    m[14] = clip.w;
+    mirror.projectionMatrixInverse.copy(mirror.projectionMatrix).invert();
+  }
 
   return {
     update(renderer, camera, time, rain, light) {
@@ -134,7 +152,11 @@ export function createPuddle(scene, roads, ground, pavers, dampWood) {
       mirror.up.set(0,1,0).applyQuaternion(camera.quaternion).reflect(normal);
       mirror.lookAt(dir.add(mirror.position));
       mirror.updateMatrixWorld();
+      clipBelowRoad();
       project.multiplyMatrices(mirror.projectionMatrix,mirror.matrixWorldInverse);
+      // The terrain is hidden in this pass, so distant city lights lack occlusion.
+      const basinVisible = basin.visible;
+      basin.visible = false;
       roads.visible = ground.visible = false;
       const auto = renderer.shadowMap.autoUpdate;
       renderer.shadowMap.autoUpdate = false;
@@ -144,6 +166,7 @@ export function createPuddle(scene, roads, ground, pavers, dampWood) {
       for (const part of subfloor) part.visible = true;
       renderer.setRenderTarget(null);
       renderer.shadowMap.autoUpdate = auto;
+      basin.visible = basinVisible;
       roads.visible = ground.visible = true;
     },
   };

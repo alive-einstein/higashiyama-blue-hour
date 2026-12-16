@@ -1,12 +1,14 @@
 import * as THREE from 'three';
 
-export function createAtmosphere(renderer, scene) {
+export function createAtmosphere(renderer, scene, camera) {
   const skyGeo = new THREE.SphereGeometry(9100, 48, 28);
   const skyMat = new THREE.ShaderMaterial({
+    uniforms: { showMoon: { value: true } },
     side: THREE.BackSide,
     depthWrite: false,
     vertexShader: `varying vec3 ray; void main(){ray=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
     fragmentShader: `varying vec3 ray;
+      uniform bool showMoon;
       float hsh(vec2 p){vec3 p3=fract(vec3(p.xyx)*.1031);p3+=dot(p3,p3.yzx+33.33);return fract((p3.x+p3.y)*p3.z);}
       float noise(vec2 p){vec2 u=fract(p),a=floor(p);u=u*u*(3.-2.*u);
         return mix(mix(hsh(a),hsh(a+vec2(1,0)),u.x),mix(hsh(a+vec2(0,1)),hsh(a+1.),u.x),u.y);}
@@ -19,6 +21,21 @@ export function createAtmosphere(renderer, scene) {
         float cloud=fbm(vec2(4.*v.z+v.x*5.,v.y*21.+4.7));
         c=mix(c,vec3(.029,.04,.082)+vec3(.15,.052,.046)*west*exp(-h*6.),smoothstep(.37,.78,cloud)*.67);
         float star=step(.9995,hsh(floor(v.xz*840.)))*smoothstep(.18,.6,h);c+=star*.06;
+        // Waning crescent in the eastern sky. Two soft disc edges and a
+        // small veil of scattered light keep the thin limb legible at low DPI.
+        if(showMoon) {
+          vec3 axis=normalize(vec3(1.,.582,.245));
+          vec3 right=normalize(cross(axis,vec3(0.,1.,0.)));
+          vec2 q=vec2(dot(v,right),dot(v,cross(right,axis)))/.0105;
+          float r=length(q);
+          float aa=clamp(fwidth(r)*.65,.018,.42);
+          float disc=1.-smoothstep(1.-aa,1.+aa,r);
+          float limb=smoothstep(1.02-aa,1.02+aa,length(q-vec2(.29,.24)));
+          float haze=1.-.68*smoothstep(.38,.78,cloud);
+          float strength=haze*step(.99,dot(v,axis));
+          c+=strength*(vec3(.018,.023,.032)*exp(-r*r*.068)
+                       +disc*(vec3(.012,.015,.019)+limb*vec3(.88,.82,.68)));
+        }
         float a=atan(v.z,-v.x);
         for(int i=0;i<4;i++){
           float f=float(i);float profile=fbm(vec2(a*(5.+f*2.),27.4*f+3.1));
@@ -29,6 +46,10 @@ export function createAtmosphere(renderer, scene) {
         gl_FragColor=vec4(c,1.);}`,
   });
   const sky = new THREE.Mesh(skyGeo, skyMat);
+  // Sky artwork only. No moon in the planar pass or lighting environment.
+  sky.onBeforeRender = (_renderer, _scene, view) => {
+    skyMat.uniforms.showMoon.value = view === camera;
+  };
   sky.frustumCulled = false;
   scene.add(sky);
 

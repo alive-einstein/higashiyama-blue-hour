@@ -23,6 +23,13 @@ export function createPuddle(scene, roads, ground, pavers, dampWood) {
       float n=wetNoise(p*1.4)+.36*wetNoise(p*4.2)+.13*wetNoise(p*13.);
       return smoothstep(.69,.84,n-.06*(1.-rain)-.105*shelter(p));
     }`;
+  // The planar image already contains the lanterns. Keep their diffuse pools,
+  // but remove the duplicate pin-sized GGX lobe from the point-light loop.
+  // The following directional lights and environment still supply wet sheen.
+  const wetLights = T.ShaderChunk.lights_fragment_begin.replace(
+    '#pragma unroll_loop_end',
+    '#pragma unroll_loop_end\n  reflectedLight.directSpecular = vec3(0.0);',
+  );
   for (const stone of [...pavers,dampWood]) stone.onBeforeCompile = shader => {
     shader.uniforms.rain = shower;
     shader.vertexShader = 'varying vec2 wetUV;\n' + shader.vertexShader.replace('#include <project_vertex>', `
@@ -33,7 +40,9 @@ export function createPuddle(scene, roads, ground, pavers, dampWood) {
       wetUV = (modelMatrix * stonePos).xz;
       #include <project_vertex>
     `);
-    shader.fragmentShader = surface + '\nvarying vec2 wetUV;\n' + shader.fragmentShader.replace(
+    shader.fragmentShader = surface + '\nvarying vec2 wetUV;\n' + shader.fragmentShader
+      .replace('#include <lights_fragment_begin>', wetLights)
+      .replace(
       '#include <roughnessmap_fragment>', `
       #include <roughnessmap_fragment>
       float pool = waterMask(wetUV);
@@ -88,7 +97,13 @@ export function createPuddle(scene, roads, ground, pavers, dampWood) {
         float side=mix(429.5,433.,hall);
         fade*=(1.-.42*cover)*(1.-smoothstep(476.,481.,p.x));
         fade*=1.-smoothstep(side-2.4,side,p.y)*smoothstep(408.,414.,p.x);
-        gl_FragColor=vec4(texture2D(mirror,uv).rgb,fade*(.14+.67*waterMask(p))*(.54+.46*fresnel));
+        // Roll off overexposed texels under the eaves before the bloom pass.
+        // Scale RGB together to preserve the paper lanterns' warm hue.
+        vec3 reflected=texture2D(mirror,uv).rgb;
+        float peak=max(reflected.r,max(reflected.g,reflected.b));
+        float excess=max(peak-1.6,0.);
+        reflected*=(1.6+excess/(1.+excess))/max(peak,1.6);
+        gl_FragColor=vec4(reflected,fade*(.14+.67*waterMask(p))*(.54+.46*fresnel));
       }`,
   });
   const wet = new T.Mesh(geo,mat);

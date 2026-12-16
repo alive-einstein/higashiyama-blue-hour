@@ -7,6 +7,85 @@ import { createCityView } from './city.js';
 import { createHigashiyamaTerrain } from './terrain.js';
 import { createPuddle } from './water.js';
 
+// Build a spatial index once. A surface samples the same lamps from every
+// viewpoint, including the mirror. Cells include the full 7 m falloff radius.
+function installLanternLight(materials, lanterns) {
+  const cell = 4, radius = 7;
+  const bounds = new T.Box3().setFromPoints(lanterns.map(l => l.position)).expandByScalar(radius);
+  const x0 = Math.floor(bounds.min.x / cell), z0 = Math.floor(bounds.min.z / cell);
+  const width = Math.floor(bounds.max.x / cell) - x0 + 1;
+  const height = Math.floor(bounds.max.z / cell) - z0 + 1;
+  const cells = Array.from({length: width * height}, () => []);
+  for (const lamp of lanterns) {
+    const {x,z} = lamp.position;
+    for (let i = Math.floor((x-radius)/cell); i <= Math.floor((x+radius)/cell); i++)
+      for (let j = Math.floor((z-radius)/cell); j <= Math.floor((z+radius)/cell); j++) {
+        const dx = x - T.MathUtils.clamp(x, i*cell, (i+1)*cell);
+        const dz = z - T.MathUtils.clamp(z, j*cell, (j+1)*cell);
+        if (dx*dx+dz*dz <= radius*radius) cells[(j-z0)*width+i-x0].push(lamp);
+      }
+  }
+
+  // Each cell stores an offset and count followed in the table by pairs
+  // of texels for world position and linear RGB power.
+  const data = new Float32Array(4 * cells.reduce((n,list) => n + 2*list.length, cells.length));
+  let next = cells.length;
+  const color = new T.Color();
+  cells.forEach((list,i) => {
+    data[4*i] = next;
+    data[4*i+1] = list.length;
+    for (const lamp of list) {
+      lamp.position.toArray(data, 4*next++);
+      color.setHex(lamp.color).multiplyScalar(lamp.intensity).toArray(data, 4*next++);
+    }
+  });
+  const stride = 256;
+  const pixels = new Float32Array(Math.ceil(next/stride)*stride*4);
+  pixels.set(data);
+  const table = new T.DataTexture(pixels, stride, pixels.length/(4*stride), T.RGBAFormat, T.FloatType);
+  table.needsUpdate = true;
+  const lampScale = {value: 1};
+  const lighting = `
+    uniform highp sampler2D lampTable;
+    uniform float lampScale;
+    vec3 lampData(int i) {
+      return texelFetch(lampTable, ivec2(i % ${stride}, i / ${stride}), 0).rgb;
+    }
+    vec3 lanternIrradiance(vec3 p, vec3 n) {
+      ivec2 tile = ivec2(floor(p.xz / ${cell}.0)) - ivec2(${x0}, ${z0});
+      if (tile.x < 0 || tile.y < 0 || tile.x >= ${width} || tile.y >= ${height}) return vec3(0.);
+      ivec2 span = ivec2(lampData(tile.y * ${width} + tile.x).xy);
+      vec3 sum = vec3(0.);
+      for (int j=0; j<span.y; j++) {
+        int idx = span.x + 2*j;
+        vec3 toLamp = lampData(idx) - p;
+        float d2 = dot(toLamp,toLamp);
+        float falloff = 1. - smoothstep(9., ${radius*radius}.0, d2);
+        float cosine = max(0., dot(n,toLamp)) * inversesqrt(max(d2,.001));
+        sum += lampData(idx+1) * (cosine * falloff / (d2 + .16));
+      }
+      return sum * lampScale;
+    }
+  `;
+  for (const mat of new Set(Object.values(materials).flat())) {
+    if (!mat.isMeshStandardMaterial) continue;
+    const previous = mat.onBeforeCompile, key = mat.customProgramCacheKey();
+    mat.customProgramCacheKey = () => key + ':lanterns';
+    mat.onBeforeCompile = (shader, renderer) => {
+      previous.call(mat,shader,renderer);
+      shader.uniforms.lampTable = {value: table};
+      shader.uniforms.lampScale = lampScale;
+      shader.fragmentShader = lighting + shader.fragmentShader.replace('#include <lights_fragment_end>', `
+        #include <lights_fragment_end>
+        vec3 lampPos = cameraPosition - vViewPosition * mat3(viewMatrix);
+        vec3 lampNormal = normal * mat3(viewMatrix);
+        reflectedLight.directDiffuse += lanternIrradiance(lampPos,lampNormal) * BRDF_Lambert(material.diffuseColor);
+      `);
+    };
+  }
+  return lampScale;
+}
+
 export function buildWorld(scene, textures, glowTexture) {
   const chunks = {},
     lanterns = [],
@@ -263,5 +342,6 @@ export function buildWorld(scene, textures, glowTexture) {
   temple.add(halos);
   const city = createCityView(scene, glowTexture);
   const puddle = createPuddle(scene, roads, ground, m.pavers, m.dampWood);
-  return { chunks, lanterns, city, puddle, tiles, houses, ground };
+  const lampScale = installLanternLight(m, lanterns);
+  return { chunks, lanterns, lampScale, city, puddle, tiles, houses, ground };
 }

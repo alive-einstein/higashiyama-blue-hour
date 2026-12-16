@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { ROUTE_MODEL, terrainY } from '../worldPath.js';
+import { ROUTE_MODEL, STAGE, terrainY } from '../worldPath.js';
 import { randomStream, frame, finish, cylinder, sphere } from './builders.js';
 
 const city = ROUTE_MODEL.cityView;
@@ -105,14 +105,20 @@ export function createCityView(scene, glowTexture) {
     const j = Math.floor(rnd() * (i + 1));
     [roads[i], roads[j]] = [roads[j], roads[i]];
   }
+  // Fix distant street lamps at their stage-view brightness and apparent size.
+  const overlook = ROUTE_MODEL.presets.find(p => p.from.stage);
+  const [dx,dz] = overlook.look.direction;
+  const eyeX = STAGE.safeXMin + overlook.from.xInset;
+  const eyeZ = (STAGE.zMin + STAGE.zMax)/2 + overlook.from.zOffset;
   for (let i = 0; i < city.lightCount; i++) {
     const [x, y, z] = roads[i],
       tone = rnd(),
       lum = 0.5 + rnd() * 1.4;
     positions.push(x, y + 1.8 * rnd(), z);
     const rgb = tone < 0.14 ? [0.66, 0.81, 1] : tone < 0.58 ? [1, 0.42, 0.104] : [1, 0.72, 0.4];
-    colors.push(...rgb.map((v) => v * lum));
-    sizes.push(1.45 + rnd() ** 3 * 4.8);
+    const depth = Math.max(1, ((x-eyeX)*dx + (z-eyeZ)*dz) / Math.hypot(dx,dz));
+    colors.push(...rgb.map(v => v * lum * Math.exp(-depth*.00012)));
+    sizes.push((1.45 + rnd() ** 3 * 4.8) * 1750 / depth);
   }
   const geo = new T.BufferGeometry();
   geo.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
@@ -126,8 +132,8 @@ export function createCityView(scene, glowTexture) {
     uniforms: { uPixelRatio: { value: 1 }, uGlow: { value: 0.68 } },
     vertexShader: `attribute float aSize;uniform float uPixelRatio;varying vec3 c;
       void main(){vec4 p=modelViewMatrix*vec4(position,1.);gl_Position=projectionMatrix*p;
-        gl_PointSize=clamp(aSize*uPixelRatio*1750./max(1.,-p.z),1.6,8.);
-        c=color*exp(p.z*.00012)*1.65;}`,
+        gl_PointSize=clamp(aSize*uPixelRatio,1.6,8.);
+        c=color*1.65;}`,
     fragmentShader: `varying vec3 c;uniform float uGlow;void main(){
       float r=length(gl_PointCoord-.5);float lum=exp(-r*r*30.)+.28*exp(-r*r*9.)*uGlow;
       gl_FragColor=vec4(c,lum);}`,

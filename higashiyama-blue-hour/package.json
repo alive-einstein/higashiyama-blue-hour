@@ -1,9 +1,0 @@
-{
-  "name": "higashiyama-blue-hour",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "serve": "python3 -m http.server 8000",
-    "check": "node tests/route-check.mjs"
-  }
-}

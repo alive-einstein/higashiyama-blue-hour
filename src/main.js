@@ -55,7 +55,7 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x152239);
 const camera = new THREE.PerspectiveCamera(52, innerWidth / innerHeight, 0.09, 11200);
 camera.rotation.order = 'YXZ';
-const atmosphere = createAtmosphere(renderer, scene),
+const atmosphere = createAtmosphere(renderer, scene, camera),
   post = createPostPass(renderer);
 post.setSize(
   Math.floor(innerWidth * renderer.getPixelRatio()),
@@ -185,59 +185,6 @@ const rainMat = new THREE.ShaderMaterial({
 const rain = new THREE.Points(rainGeo, rainMat);
 rain.frustumCulled = false;
 scene.add(rain);
-
-// Exactly ten fixed dynamic lights; emissive lanterns and sprites supply the remaining glow.
-const dynamicLights = [];
-for (let i = 0; i < 10; i++) {
-  const l = new THREE.PointLight(0xffc37d, 0, 15, 2);
-  l.position.set(0, -100, 0);
-  scene.add(l);
-  dynamicLights.push(l);
-}
-
-// Keep each live slot attached to its lantern even when distance rankings swap.
-const lightOwners = new Map();
-function updateDynamicLights(dt) {
-  const near = world.lanterns
-    .map(t => ({ t, distance: t.position.distanceTo(camera.position) }))
-    .sort((a,b) => a.distance-b.distance)
-    .slice(0,dynamicLights.length+1);
-  // At the first unserved lantern the contribution is already zero.
-  const limit = Math.min(22,near[dynamicLights.length]?.distance ?? 22);
-  const targets = new Map();
-  for (const {t,distance} of near) {
-    const fade = 1-THREE.MathUtils.smoothstep(distance,Math.min(3.5,limit*.55),22);
-    // Spread the transition across more of the available range in dense rows.
-    const edge = 1-THREE.MathUtils.smoothstep(distance,limit*.42,limit);
-    if (edge>0) targets.set(t,t.intensity*fade*edge*(lightweight ? .58 : 1));
-  }
-  for (const [lamp,l] of lightOwners) {
-    const goal = targets.get(lamp) ?? 0;
-    targets.delete(lamp);
-    // A slot may move only if it was already dark in the preceding frame.
-    if (!goal && l.intensity === 0) {
-      lightOwners.delete(lamp);
-      continue;
-    }
-    // A newly available slot can be close to the eye. Bound its change per
-    // second as well as damping the target, even after a long frame.
-    const rising = goal > l.intensity;
-    const next = THREE.MathUtils.damp(l.intensity,goal,rising ? 3.5 : 8,dt);
-    const maxStep = lamp.intensity * (rising ? .85 : 1.4) * dt;
-    l.intensity += THREE.MathUtils.clamp(next-l.intensity,-maxStep,maxStep);
-    if (!goal && l.intensity < .002) l.intensity = 0;
-  }
-  const occupied = new Set(lightOwners.values());
-  for (const l of dynamicLights) {
-    if (occupied.has(l)) continue;
-    const lamp = targets.keys().next().value;
-    if (!lamp) break;
-    l.position.copy(lamp.position);
-    l.color.setHex(lamp.color);
-    lightOwners.set(lamp,l);
-    targets.delete(lamp);
-  }
-}
 
 function updateLocation() {
   if (
@@ -403,6 +350,7 @@ document.querySelectorAll('[data-toggle]').forEach((button) =>
     }
     if (id === 'light') {
       lightweight = on;
+      world.lampScale.value = on ? 0.58 : 1;
       post.target.samples = on ? 0 : post.samples;
       renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.45) * (on ? 0.72 : 1));
       renderer.setSize(innerWidth, innerHeight, false);
@@ -443,7 +391,6 @@ function animate(now) {
   previous = now;
   frame++;
   updateMovement(dt, now);
-  updateDynamicLights(dt);
   const inStage = THREE.MathUtils.smoothstep(player.z, STAGE.zMin-2, STAGE.zMin+2)
     * THREE.MathUtils.smoothstep(player.x, STAGE.xMin-3, STAGE.xMin);
   world.city.visible = player.x > 245;
@@ -467,8 +414,8 @@ function animate(now) {
     tile.visible = tile.userData.center.distanceTo(camera.position) < (player.x > 250 ? 780 : 185);
   atmosphere.key.target.position.copy(camera.position);
   atmosphere.key.position.copy(camera.position).add(sun);
-  const nearest = world.lanterns.reduce((m, l) => Math.min(m, l.position.distanceTo(camera.position)), 99);
-  exposureTarget = THREE.MathUtils.clamp(1.02 - Math.max(0, 7 - nearest) * 0.012 - inStage * 0.08, 0.88, 1.05);
+  // Keep the stage adaptation independent of nearby lanterns.
+  exposureTarget = 1.02 - inStage * 0.08;
   currentExposure += (exposureTarget - currentExposure) * (1 - Math.exp(-dt * 0.75));
   atmosphere.sky.position.copy(camera.position);
   world.puddle.update(renderer, camera, now * 0.001, rainEnabled, lightweight, frame);

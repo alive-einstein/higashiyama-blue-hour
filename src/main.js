@@ -207,7 +207,8 @@ function updateDynamicLights(dt) {
   const targets = new Map();
   for (const {t,distance} of near) {
     const fade = 1-THREE.MathUtils.smoothstep(distance,Math.min(3.5,limit*.55),22);
-    const edge = 1-THREE.MathUtils.smoothstep(distance,limit*.68,limit);
+    // Spread the transition across more of the available range in dense rows.
+    const edge = 1-THREE.MathUtils.smoothstep(distance,limit*.42,limit);
     if (edge>0) targets.set(t,t.intensity*fade*edge*(lightweight ? .58 : 1));
   }
   for (const [lamp,l] of lightOwners) {
@@ -218,7 +219,12 @@ function updateDynamicLights(dt) {
       lightOwners.delete(lamp);
       continue;
     }
-    l.intensity = THREE.MathUtils.damp(l.intensity,goal,goal ? 6 : 12,dt);
+    // A newly available slot can be close to the eye. Bound its change per
+    // second as well as damping the target, even after a long frame.
+    const rising = goal > l.intensity;
+    const next = THREE.MathUtils.damp(l.intensity,goal,rising ? 3.5 : 8,dt);
+    const maxStep = lamp.intensity * (rising ? .85 : 1.4) * dt;
+    l.intensity += THREE.MathUtils.clamp(next-l.intensity,-maxStep,maxStep);
     if (!goal && l.intensity < .002) l.intensity = 0;
   }
   const occupied = new Set(lightOwners.values());

@@ -23,13 +23,8 @@ export function createPuddle(scene, roads, ground, pavers, dampWood) {
       float n=wetNoise(p*1.4)+.36*wetNoise(p*4.2)+.13*wetNoise(p*13.);
       return smoothstep(.69,.84,n-.06*(1.-rain)-.105*shelter(p));
     }`;
-  // The planar image already contains the lanterns. Keep their diffuse pools,
-  // but remove the duplicate pin-sized GGX lobe from the point-light loop.
-  // The following directional lights and environment still supply wet sheen.
-  const wetLights = T.ShaderChunk.lights_fragment_begin.replace(
-    '#pragma unroll_loop_end',
-    '#pragma unroll_loop_end\n  reflectedLight.directSpecular = vec3(0.0);',
-  );
+  // The planar image and environment supply the reflections. The invisible
+  // key and fill should light the paving without producing a second sun.
   for (const stone of [...pavers,dampWood]) stone.onBeforeCompile = shader => {
     shader.uniforms.rain = shower;
     shader.vertexShader = 'varying vec2 wetUV;\n' + shader.vertexShader.replace('#include <project_vertex>', `
@@ -41,7 +36,10 @@ export function createPuddle(scene, roads, ground, pavers, dampWood) {
       #include <project_vertex>
     `);
     shader.fragmentShader = surface + '\nvarying vec2 wetUV;\n' + shader.fragmentShader
-      .replace('#include <lights_fragment_begin>', wetLights)
+      .replace('#include <lights_fragment_end>', `
+        #include <lights_fragment_end>
+        reflectedLight.directSpecular = vec3(0.0);
+      `)
       .replace(
       '#include <roughnessmap_fragment>', `
       #include <roughnessmap_fragment>

@@ -150,7 +150,6 @@ function goPreset(i) {
   camera.position.set(x, y, z);
   camera.rotation.set(pitch, yaw, 0, 'YXZ');
   canvas.animate([{ opacity: 0.24 }, { opacity: 1 }], { duration: 360, easing: 'ease-out' });
-  updateDynamicLights(5);
   presetButtons.forEach((b, n) => b.classList.toggle('active', n === i));
   locationName.textContent = p.stage ? '清水の舞台' : getRouteSample(x, z)?.segment?.label || '八坂通';
   locationNote.textContent = p.note;
@@ -213,12 +212,14 @@ function updateDynamicLights(dt) {
   }
   for (const [lamp,l] of lightOwners) {
     const goal = targets.get(lamp) ?? 0;
-    l.intensity = THREE.MathUtils.damp(l.intensity,goal,goal ? 6 : 12,dt);
     targets.delete(lamp);
-    if (!goal && l.intensity < .002) {
-      l.intensity = 0;
+    // A slot may move only if it was already dark in the preceding frame.
+    if (!goal && l.intensity === 0) {
       lightOwners.delete(lamp);
+      continue;
     }
+    l.intensity = THREE.MathUtils.damp(l.intensity,goal,goal ? 6 : 12,dt);
+    if (!goal && l.intensity < .002) l.intensity = 0;
   }
   const occupied = new Set(lightOwners.values());
   for (const l of dynamicLights) {
@@ -453,7 +454,8 @@ function animate(now) {
     chunk.visible = d < chunk.userData.range;
   }
   rain.position.copy(camera.position);
-  rain.visible = splashing;
+  // Camera-local rain must not appear as stray points in the mirror.
+  rain.visible = false;
   rainMat.uniforms.uTime.value = now * 0.001;
   for (const tile of world.tiles)
     tile.visible = tile.userData.center.distanceTo(camera.position) < (player.x > 250 ? 780 : 185);
@@ -464,6 +466,7 @@ function animate(now) {
   currentExposure += (exposureTarget - currentExposure) * (1 - Math.exp(-dt * 0.75));
   atmosphere.sky.position.copy(camera.position);
   world.puddle.update(renderer, camera, now * 0.001, rainEnabled, lightweight, frame);
+  rain.visible = splashing;
   post.render(scene, camera, now * 0.001, currentExposure);
 }
 
